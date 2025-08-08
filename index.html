@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Poop Jumper 💩🚽</title>
+  <style>
+    html, body { height: 100%; margin: 0; background:#0b0f1a; color:#e8ecf1; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; }
+    .wrap { display:flex; align-items:center; justify-content:center; height:100%; gap:16px; flex-direction:column; }
+    canvas { background: linear-gradient(180deg,#0f1424 0%, #0b0f1a 100%); border:2px solid #263044; border-radius:16px; box-shadow:0 12px 30px rgba(0,0,0,.35); touch-action: manipulation; }
+    .hud { display:flex; gap:16px; align-items:center; justify-content:center; flex-wrap:wrap; }
+    .btn { background:#1b2436; color:#e8ecf1; border:1px solid #2e3a55; padding:10px 14px; border-radius:999px; cursor:pointer; font-weight:600; }
+    .btn:hover { background:#222e44; }
+    .hint { opacity:.8; font-size:14px; }
+    .title { font-weight:800; font-size:24px; letter-spacing:.5px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="title">Poop Jumper 💩🚽</div>
+    <canvas id="game" width="720" height="420" aria-label="Game canvas"></canvas>
+    <div class="hud">
+      <button class="btn" id="startBtn">Start / Restart</button>
+      <button class="btn" id="pauseBtn">Pause</button>
+      <span class="hint">Jump: Space / ↑ / Tap • Avoid toilets • It speeds up!</span>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // --- Game State ---
+  const state = {
+    running: false,
+    paused: false,
+    time: 0,
+    score: 0,
+    best: Number(localStorage.getItem('poop_best')||0),
+    speed: 3.5, // base pixels per frame, scales up
+    gravity: 0.5,
+    jumpStrength: 10.5,
+    spawnTimer: 0,
+    spawnEvery: 90, // frames, will shrink over time
+    obstacles: [],
+    poop: { x: 120, y: H - 60, r: 18, vy: 0, onGround: true },
+  };
+
+  // Emoji drawing helpers
+  const drawPoop = (x,y,size) => {
+    ctx.save();
+    ctx.font = `${size}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('💩', x, y+2);
+    ctx.restore();
+  }
+  const drawToilet = (x,y,size) => {
+    ctx.save();
+    ctx.font = `${size}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('🚽', x, y);
+    ctx.restore();
+  }
+
+  // Input
+  const jump = () => {
+    if (!state.running) return;
+    if (state.poop.onGround) {
+      state.poop.vy = -state.jumpStrength;
+      state.poop.onGround = false;
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code === 'ArrowUp' ) { e.preventDefault(); jump(); }
+    if (e.code === 'KeyP') { togglePause(); }
+  }, { passive:false });
+  canvas.addEventListener('pointerdown', () => jump(), { passive:true });
+
+  document.getElementById('startBtn').onclick = () => startGame();
+  document.getElementById('pauseBtn').onclick = () => togglePause();
+
+  function startGame(){
+    state.running = true; state.paused = false;
+    state.time = 0; state.score = 0; state.speed = 3.5;
+    state.spawnEvery = 90; state.spawnTimer = 0; state.obstacles.length = 0;
+    state.poop.x = 120; state.poop.y = H - 60; state.poop.vy = 0; state.poop.onGround = true;
+  }
+  function togglePause(){ if (!state.running) return; state.paused = !state.paused; }
+
+  function spawnObstacle(){
+    // randomize height (toilet size) and gap placement
+    const size = 48 + Math.random()*16; // emoji font size
+    const baseY = H - 42; // ground baseline for emoji center
+    const y = baseY;
+    state.obstacles.push({ x: W + 40, y, size });
+  }
+
+  function update(){
+    if (!state.running || state.paused) return;
+
+    state.time++;
+
+    // difficulty ramps up over time
+    const t = state.time/60; // seconds
+    state.speed = 3.5 + Math.min(8, t*0.25); // cap extra speed
+    state.spawnEvery = Math.max(45, 90 - Math.floor(t*1.2));
+
+    // spawn
+    state.spawnTimer++;
+    if (state.spawnTimer >= state.spawnEvery){
+      state.spawnTimer = 0;
+      spawnObstacle();
+    }
+
+    // physics
+    state.poop.vy += state.gravity;
+    state.poop.y += state.poop.vy;
+
+    const groundY = H - 40; // where feet would touch
+    const ceilY = 40;
+    if (state.poop.y >= groundY - state.poop.r){
+      state.poop.y = groundY - state.poop.r; state.poop.vy = 0; state.poop.onGround = true;
+    }
+    if (state.poop.y <= ceilY){ state.poop.y = ceilY; state.poop.vy = 1; }
+
+    // move obstacles & check collision
+    for (let i=state.obstacles.length-1; i>=0; i--){
+      const o = state.obstacles[i];
+      o.x -= state.speed;
+
+      // collision (circle vs. AABB around emoji)
+      const half = o.size*0.5;
+      const rect = { x:o.x-half*0.8, y:o.y-half*0.9, w:half*1.6, h:half*1.8 };
+      if (circleRectOverlap(state.poop.x, state.poop.y, state.poop.r, rect)){
+        gameOver();
+        return;
+      }
+      if (o.x < -100) state.obstacles.splice(i,1);
+    }
+
+    // score increases with time and speed
+    state.score += state.speed * 0.1;
+    if (state.score > state.best){ state.best = state.score; localStorage.setItem('poop_best', String(Math.floor(state.best))); }
+  }
+
+  function circleRectOverlap(cx, cy, r, rect){
+    const rx = rect.x, ry = rect.y, rw = rect.w, rh = rect.h;
+    const nx = Math.max(rx, Math.min(cx, rx+rw));
+    const ny = Math.max(ry, Math.min(cy, ry+rh));
+    const dx = cx - nx; const dy = cy - ny;
+    return (dx*dx + dy*dy) <= r*r;
+  }
+
+  function gameOver(){
+    state.running = false; state.paused = false;
+  }
+
+  function draw(){
+    // background
+    ctx.clearRect(0,0,W,H);
+    // ground line
+    ctx.strokeStyle = '#2b3752';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, H-22);
+    ctx.lineTo(W, H-22);
+    ctx.stroke();
+
+    // title when idle
+    if (!state.running){
+      ctx.fillStyle = '#e8ecf1';
+      ctx.font = 'bold 28px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText('Tap or press Start to play', W/2, H/2 - 40);
+      ctx.font = '16px system-ui';
+      ctx.fillText('Jump with Space / ↑ / Tap', W/2, H/2 - 12);
+      ctx.fillText('Avoid the toilets. It gets faster!', W/2, H/2 + 16);
+    }
+
+    // poop
+    drawPoop(state.poop.x, state.poop.y, 40);
+
+    // obstacles
+    for (const o of state.obstacles){ drawToilet(o.x, o.y, o.size); }
+
+    // HUD text
+    ctx.fillStyle = '#b8c7e6';
+    ctx.textAlign = 'left';
+    ctx.font = '16px system-ui';
+    ctx.fillText(`Speed: ${state.speed.toFixed(1)}x`, 16, 28);
+
+    ctx.textAlign = 'right';
+    ctx.fillText(`Score: ${Math.floor(state.score)}`, W-16, 28);
+
+    ctx.textAlign = 'center';
+    ctx.fillText(`Best: ${Math.floor(state.best)}`, W/2, 28);
+
+    if (state.paused){
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = '#e8ecf1';
+      ctx.font = 'bold 26px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText('Paused (Press P)', W/2, H/2);
+    }
+
+    if (!state.running && state.time>0){
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = '#ffb4c2';
+      ctx.font = 'bold 32px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over 💥', W/2, H/2 - 10);
+      ctx.font = '18px system-ui';
+      ctx.fillStyle = '#e8ecf1';
+      ctx.fillText('Press Start to try again', W/2, H/2 + 20);
+    }
+  }
+
+  // Main loop
+  function loop(){
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+  loop();
+})();
+</script>
+</body>
+</html>
